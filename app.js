@@ -56,6 +56,34 @@ function detectFmt(file){
   if(file.type.startsWith('image/')) return file.type.split('/')[1]==='jpeg'?'jpg':file.type.split('/')[1];
   return e||'txt';
 }
+// Sniff the real image format from magic bytes, independent of the file
+// extension. Some files carry a .heic/.heif extension but are actually JPEG,
+// PNG, WebP, etc. (e.g. iPhone "compatibility mode" saves JPEG that keeps a
+// .heic name after sharing, or files renamed on download). libheif rejects
+// these with "No 'ftyp' box" because they are not ISO BMFF. Sniffing the
+// actual format lets us route them through the browser's native image path
+// instead of failing the HEIC decoder.
+function sniffImageFormat(buf){
+  if(!buf || buf.byteLength < 12) return null;
+  const b = new Uint8Array(buf);
+  // ISO BMFF / HEIF / HEIC / AVIF: 'ftyp' box at offset 4
+  if(b[4]===0x66 && b[5]===0x74 && b[6]===0x79 && b[7]===0x70){
+    const brand = String.fromCharCode(b[8],b[9],b[10],b[11]);
+    if(['heic','heix','hevc','hevx','mif1','msf1','avis','avif','avio'].includes(brand.replace(/\0/g,'').trim())) return 'heic';
+  }
+  // JPEG: FF D8 FF
+  if(b[0]===0xFF && b[1]===0xD8 && b[2]===0xFF) return 'jpg';
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if(b[0]===0x89 && b[1]===0x50 && b[2]===0x4E && b[3]===0x47 && b[4]===0x0D && b[5]===0x0A && b[6]===0x1A && b[7]===0x0A) return 'png';
+  // WebP: RIFF....WEBP
+  if(b[0]===0x52 && b[1]===0x49 && b[2]===0x46 && b[3]===0x46 && b[8]===0x57 && b[9]===0x45 && b[10]===0x42 && b[11]===0x50) return 'webp';
+  // GIF: GIF8
+  if(b[0]===0x47 && b[1]===0x49 && b[2]===0x46 && b[3]===0x38) return 'gif';
+  // BMP: 42 4D
+  if(b[0]===0x42 && b[1]===0x4D) return 'bmp';
+  return null;
+}
+
 
 // --- UI wiring ---
 browseBtn.onclick = e=>{ e.stopPropagation(); fileInput.click(); };
@@ -1444,24 +1472,36 @@ async function convertOneFile(file, from, to, base){
   }
   // HEIC/HEIF source (browsers cannot decode HEIC natively; decode to an image first)
   else if(from==='heic'||from==='heif'){
-    // Stage-by-stage decode with explicit stage + raw-error reporting so the
-    // real browser-side failure is visible in the toast and the console.
-    let heicDecodeFn=null;
-    try{ heicDecodeFn=await ensureHeicDecode(); }
-    catch(e){ const raw=(e&&e.message)?e.message:String(e); throw new Error('HEIC-декодер не загрузился: '+raw); }
-    if(typeof heicDecodeFn!=='function'){ throw new Error('HEIC-декодер не доступен (window.HeicDecode не функция)'); }
-    let dec;
-    try{
-      const buf=await file.arrayBuffer();
-      dec=await heicDecodeFn(buf, 'image/jpeg', $('quality').value/100);
-      if(!dec || !dec.size){ throw new Error('декодированный blob пуст'); }
-    }catch(e){
-      const raw=(e && e.message) ? e.message : (typeof e==='string' ? e : (e && e.toString ? e.toString() : 'Не удалось декодировать HEIC'));
-      throw new Error('HEIC-декодирование не удалось: '+raw);
+    // A .heic/.heif extension does not guarantee a real HEIF: files renamed or
+    // produced by iPhone "compatibility mode" may actually be JPEG/PNG/WebP.
+    // libheif rejects those with "No 'ftyp' box". Sniff the real format from
+    // magic bytes and, if it is not HEIF, route through the native image path
+    // instead of failing the HEIC decoder.
+    const realFmt=sniffImageFormat(buf);
+    if(realFmt && realFmt!=='heic' && ['jpg','png','webp','gif','bmp'].includes(realFmt)){
+      if(to==='pdf'){ outBlob=await imageToPdf(file); outName=`${base}.pdf`; }
+      else if(['jpg','png','webp'].includes(to)){ outBlob=await imageToImage(file,to); outName=`${base}.${to}`; }
+      else throw new Error(`Конвертация ${from.toUpperCase()} → ${to.toUpperCase()} не поддерживается`);
     }
-    if(to==='pdf'){ outBlob=await imageToPdf(dec); outName=`${base}.pdf`; }
-    else if(['jpg','png','webp'].includes(to)){ outBlob=await imageToImage(dec,to); outName=`${base}.${to}`; }
-    else throw new Error(`Конвертация ${from.toUpperCase()} → ${to.toUpperCase()} не поддерживается`);
+    else {
+      // Stage-by-stage decode with explicit stage + raw-error reporting so the
+      // real browser-side failure is visible in the toast and the console.
+      let heicDecodeFn=null;
+      try{ heicDecodeFn=await ensureHeicDecode(); }
+      catch(e){ const raw=(e&&e.message)?e.message:String(e); throw new Error('HEIC-декодер не загрузился: '+raw); }
+      if(typeof heicDecodeFn!=='function'){ throw new Error('HEIC-декодер не доступен (window.HeicDecode не функция)'); }
+      let dec;
+      try{
+        dec=await heicDecodeFn(buf, 'image/jpeg', $('quality').value/100);
+        if(!dec || !dec.size){ throw new Error('декодированный blob пуст'); }
+      }catch(e){
+        const raw=(e && e.message) ? e.message : (typeof e==='string' ? e : (e && e.toString ? e.toString() : 'Не удалось декодировать HEIC'));
+        throw new Error('HEIC-декодирование не удалось: '+raw);
+      }
+      if(to==='pdf'){ outBlob=await imageToPdf(dec); outName=`${base}.pdf`; }
+      else if(['jpg','png','webp'].includes(to)){ outBlob=await imageToImage(dec,to); outName=`${base}.${to}`; }
+      else throw new Error(`Конвертация ${from.toUpperCase()} → ${to.toUpperCase()} не поддерживается`);
+    }
   }
   // Image source
   else if(['jpg','png','webp'].includes(from)){
