@@ -205,26 +205,27 @@ async function pdfToText(arrayBuffer){
   }
   return out.trim();
 }
-// HEIC/HEIF cannot be decoded by browsers natively. Load the heic-to decoder
-// lazily (only when a HEIC file is actually used). heic-to bundles a current
-// libheif build that decodes modern iPhone HEIC (grid/HDR), unlike the
-// unmaintained heic2any which rejects them with ERR_LIBHEIF format not supported.
-let _heicToLoading=null;
-function ensureHeicTo(){
-  if(typeof window.HeicTo==='function') return Promise.resolve(window.HeicTo);
-  if(_heicToLoading) return _heicToLoading;
-  _heicToLoading=new Promise((resolve,rej)=>{
+// HEIC/HEIF cannot be decoded by browsers natively. Load a vendored decoder
+// lazily (only when a HEIC file is actually used). The decoder is a worker-free
+// build of libheif-wasm that runs decode on the main thread; the previous
+// heic-to package built a Web Worker from a blob: URL, which fails in some
+// browser contexts and broke HEIC conversion.
+let _heicDecodeLoading=null;
+function ensureHeicDecode(){
+  if(typeof window.HeicDecode==='function') return Promise.resolve(window.HeicDecode);
+  if(_heicDecodeLoading) return _heicDecodeLoading;
+  _heicDecodeLoading=new Promise((resolve,rej)=>{
     const s=document.createElement('script');
     // Load from the local host (vendored) rather than a third-party CDN: the
     // decoder is a 3 MB bundle and CDNs can be unreachable/slow for some users,
     // which would silently break HEIC conversion. Vendoring it keeps HEIC
     // working regardless of external CDN availability.
-    s.src='heic-to.js?v='+Date.now();
-    s.onload=()=>{ if(typeof window.HeicTo==='function') resolve(window.HeicTo); else rej(new Error('HEIC-декодер не загрузился')); };
+    s.src='heic-decode.js?v='+Date.now();
+    s.onload=()=>{ if(typeof window.HeicDecode==='function') resolve(window.HeicDecode); else rej(new Error('HEIC-декодер не загрузился')); };
     s.onerror=()=>rej(new Error('Не удалось загрузить HEIC-декодер (проверьте подключение к интернету)'));
     document.head.appendChild(s);
   });
-  return _heicToLoading;
+  return _heicDecodeLoading;
 }
 async function imageToPdf(blob){
   const dataUrl = await blobToDataURL(blob);
@@ -1438,14 +1439,15 @@ async function convertOneFile(file, from, to, base){
     else if(to==='pdf'){ outBlob=new Blob([buf],{type:'application/pdf'}); outName=`${base}.pdf`; }
     else throw new Error(`Конвертация PDF → ${to.toUpperCase()} не поддерживается`);
   }
-  // HEIC/HEIF source (browsers cannot decode HEIC natively; decode to JPEG first)
+  // HEIC/HEIF source (browsers cannot decode HEIC natively; decode to an image first)
   else if(from==='heic'||from==='heif'){
-    const heicToFn=await ensureHeicTo();
-    // heic-to rejects with plain strings rather than Error instances —
+    const heicDecodeFn=await ensureHeicDecode();
+    // The decoder rejects with plain strings rather than Error instances —
     // normalise so the real reason reaches the user.
     let dec;
     try{
-      dec=await heicToFn({blob: file, type:'image/jpeg', quality: $('quality').value/100});
+      const buf=await file.arrayBuffer();
+      dec=await heicDecodeFn(buf, 'image/jpeg', $('quality').value/100);
     }catch(e){
       const raw=(e && e.message) ? e.message : (typeof e==='string' ? e : (e && e.toString ? e.toString() : 'Не удалось декодировать HEIC'));
       throw new Error('HEIC-декодирование не удалось: '+raw);
