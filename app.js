@@ -215,7 +215,11 @@ function ensureHeicTo(){
   if(_heicToLoading) return _heicToLoading;
   _heicToLoading=new Promise((resolve,rej)=>{
     const s=document.createElement('script');
-    s.src='https://cdn.jsdelivr.net/npm/heic-to@1.6.7/dist/iife/heic-to.js';
+    // Load from the local host (vendored) rather than a third-party CDN: the
+    // decoder is a 3 MB bundle and CDNs can be unreachable/slow for some users,
+    // which would silently break HEIC conversion. Vendoring it keeps HEIC
+    // working regardless of external CDN availability.
+    s.src='heic-to.js?v='+Date.now();
     s.onload=()=>{ if(typeof window.HeicTo==='function') resolve(window.HeicTo); else rej(new Error('HEIC-декодер не загрузился')); };
     s.onerror=()=>rej(new Error('Не удалось загрузить HEIC-декодер (проверьте подключение к интернету)'));
     document.head.appendChild(s);
