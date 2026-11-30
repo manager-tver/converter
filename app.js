@@ -1398,9 +1398,12 @@ convertBtn.onclick = async ()=>{
         results.push(out);
         okCount++;
       }catch(err){
-        console.error(err);
+        console.error('[HEIC-DIAG]', file.name, err && err.stack ? err.stack : err);
         failCount++;
-        toast(`❌ ${file.name}: ${err.message||'ошибка'}`);
+        const msg=err.message||'ошибка';
+        toast(`❌ ${file.name}: ${msg}`);
+        // Persist the real error so it can be read off the page, not just the transient toast.
+        try{ showError(`${file.name}: ${msg}`); }catch(_){}
       }
       done++;
     }
@@ -1441,13 +1444,17 @@ async function convertOneFile(file, from, to, base){
   }
   // HEIC/HEIF source (browsers cannot decode HEIC natively; decode to an image first)
   else if(from==='heic'||from==='heif'){
-    const heicDecodeFn=await ensureHeicDecode();
-    // The decoder rejects with plain strings rather than Error instances —
-    // normalise so the real reason reaches the user.
+    // Stage-by-stage decode with explicit stage + raw-error reporting so the
+    // real browser-side failure is visible in the toast and the console.
+    let heicDecodeFn=null;
+    try{ heicDecodeFn=await ensureHeicDecode(); }
+    catch(e){ const raw=(e&&e.message)?e.message:String(e); throw new Error('HEIC-декодер не загрузился: '+raw); }
+    if(typeof heicDecodeFn!=='function'){ throw new Error('HEIC-декодер не доступен (window.HeicDecode не функция)'); }
     let dec;
     try{
       const buf=await file.arrayBuffer();
       dec=await heicDecodeFn(buf, 'image/jpeg', $('quality').value/100);
+      if(!dec || !dec.size){ throw new Error('декодированный blob пуст'); }
     }catch(e){
       const raw=(e && e.message) ? e.message : (typeof e==='string' ? e : (e && e.toString ? e.toString() : 'Не удалось декодировать HEIC'));
       throw new Error('HEIC-декодирование не удалось: '+raw);
