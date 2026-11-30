@@ -46,12 +46,12 @@ function fmtSize(b){ if(b<1024) return b+' Б'; if(b<1048576) return (b/1024).to
 function extOf(name){ return (name.split('.').pop()||'').toLowerCase(); }
 function baseOf(name){ return name.replace(/\.[^.]+$/,''); }
 function iconFor(ext){
-  const m={pdf:'📕',docx:'📘',doc:'📘',xlsx:'📗',xls:'📗',pptx:'📙',ppt:'📙',jpg:'🖼️',jpeg:'🖼️',png:'🎨',webp:'🌐',txt:'📝',html:'🌐',htm:'🌐',csv:'📊',json:'🧾',md:'📄',rtf:'📑',odt:'📚',zip:'🗂️',epub:'🔤'};
+  const m={pdf:'📕',docx:'📘',doc:'📘',xlsx:'📗',xls:'📗',pptx:'📙',ppt:'📙',jpg:'🖼️',jpeg:'🖼️',png:'🎨',webp:'🌐',heic:'🖼️',heif:'🖼️',txt:'📝',html:'🌐',htm:'🌐',csv:'📊',json:'🧾',md:'📄',rtf:'📑',odt:'📚',zip:'🗂️',epub:'🔤'};
   return m[ext]||'📄';
 }
 function detectFmt(file){
   const e = extOf(file.name);
-  if(['pdf','docx','doc','xlsx','xls','pptx','ppt','jpg','jpeg','png','webp','txt','html','htm','csv','json','md','rtf','odt'].includes(e)) return e==='jpeg'?'jpg':e;
+  if(['pdf','docx','doc','xlsx','xls','pptx','ppt','jpg','jpeg','png','webp','heic','heif','txt','html','htm','csv','json','md','rtf','odt'].includes(e)) return e==='jpeg'?'jpg':e;
   if(file.type==='application/pdf') return 'pdf';
   if(file.type.startsWith('image/')) return file.type.split('/')[1]==='jpeg'?'jpg':file.type.split('/')[1];
   return e||'txt';
@@ -204,6 +204,21 @@ async function pdfToText(arrayBuffer){
     out += tc.items.map(it=>it.str).join(' ')+'\n\n';
   }
   return out.trim();
+}
+// HEIC/HEIF cannot be decoded by browsers natively. Load the heic2any decoder
+// lazily (only when a HEIC file is actually used) and decode the image to JPEG.
+let _heic2anyLoading=null;
+function ensureHeic2any(){
+  if(typeof window.heic2any==='function') return Promise.resolve(window.heic2any);
+  if(_heic2anyLoading) return _heic2anyLoading;
+  _heic2anyLoading=new Promise((resolve,rej)=>{
+    const s=document.createElement('script');
+    s.src='https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js';
+    s.onload=()=>{ if(typeof window.heic2any==='function') resolve(window.heic2any); else rej(new Error('HEIC-декодер не загрузился')); };
+    s.onerror=()=>rej(new Error('Не удалось загрузить HEIC-декодер (проверьте подключение к интернету)'));
+    document.head.appendChild(s);
+  });
+  return _heic2anyLoading;
 }
 async function imageToPdf(blob){
   const dataUrl = await blobToDataURL(blob);
@@ -1416,6 +1431,14 @@ async function convertOneFile(file, from, to, base){
     else if(to==='html'){ const t=await pdfToText(buf); outBlob=new Blob([`<html><body><pre>${t.replace(/</g,'&lt;')}</pre></body></html>`],{type:'text/html'}); outName=`${base}.html`; }
     else if(to==='pdf'){ outBlob=new Blob([buf],{type:'application/pdf'}); outName=`${base}.pdf`; }
     else throw new Error(`Конвертация PDF → ${to.toUpperCase()} не поддерживается`);
+  }
+  // HEIC/HEIF source (browsers cannot decode HEIC natively; decode to JPEG first)
+  else if(from==='heic'||from==='heif'){
+    const heic2anyFn=await ensureHeic2any();
+    const dec=await heic2anyFn({blob: file, toType:'image/jpeg', quality: $('quality').value/100});
+    if(to==='pdf'){ outBlob=await imageToPdf(dec); outName=`${base}.pdf`; }
+    else if(['jpg','png','webp'].includes(to)){ outBlob=await imageToImage(dec,to); outName=`${base}.${to}`; }
+    else throw new Error(`Конвертация ${from.toUpperCase()} → ${to.toUpperCase()} не поддерживается`);
   }
   // Image source
   else if(['jpg','png','webp'].includes(from)){

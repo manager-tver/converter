@@ -106,7 +106,7 @@
         <h3>Перетащите сюда файл</h3>
         <p>или</p>
         <button class="btn btn-outline" id="browseBtn">Выбрать файл</button>
-        <p class="upload-hint">PDF, DOCX, XLSX, JPG, PNG, TXT, HTML, MD, PPTX, CSV, RTF<br>до 100 МБ • обработка локально</p>
+        <p class="upload-hint">PDF, DOCX, XLSX, JPG, PNG, HEIC, TXT, HTML, MD, PPTX, CSV, RTF<br>до 100 МБ • обработка локально</p>
         <div class="file-info" id="fileInfo" hidden>
           <div class="file-row" id="singleFileRow">
             <span class="file-ico" id="fileIco">📄</span>
@@ -134,6 +134,7 @@
           <button class="fmt-btn" data-fmt="xlsx">XLSX</button>
           <button class="fmt-btn" data-fmt="jpg">JPG</button>
           <button class="fmt-btn" data-fmt="png">PNG</button>
+          <button class="fmt-btn" data-fmt="heic">HEIC</button>
           <button class="fmt-btn" data-fmt="txt">TXT</button>
           <button class="fmt-btn" data-fmt="html">HTML</button>
           <button class="fmt-btn" data-fmt="csv">CSV</button>
@@ -211,6 +212,7 @@
     <div class="fmt-card"><span>🖼️</span><b>JPG</b><small>фото</small></div>
     <div class="fmt-card"><span>🎨</span><b>PNG</b><small>картинки</small></div>
     <div class="fmt-card"><span>🌐</span><b>WEBP</b><small>современный</small></div>
+    <div class="fmt-card"><span>🖼️</span><b>HEIC</b><small>фото с iPhone</small></div>
     <div class="fmt-card"><span>📝</span><b>TXT</b><small>текст</small></div>
     <div class="fmt-card"><span>🌐</span><b>HTML</b><small>веб-страницы</small></div>
     <div class="fmt-card"><span>📊</span><b>CSV</b><small>таблицы</small></div>
@@ -234,6 +236,7 @@
         <tr><th>DOCX</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td>—</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td></tr>
         <tr><th>XLSX</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td>—</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td></tr>
         <tr><th>JPG/PNG</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+        <tr><th>HEIC</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
         <tr><th>TXT</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td>—</td><td class="yes">✓</td><td>—</td></tr>
         <tr><th>HTML</th><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td><td class="yes">✓</td><td>—</td><td>—</td></tr>
         <tr><th>CSV</th><td class="yes">✓</td><td>—</td><td>—</td><td>—</td><td class="yes">✓</td><td class="yes">✓</td><td class="yes">✓</td><td>—</td></tr>
