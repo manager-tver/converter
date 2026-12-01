@@ -20,7 +20,7 @@ Cloudflare Worker + KV. **Полностью бесплатно, без карт
 ```bash
 npm i -g wrangler
 wrangler auth login          # авторизация в Cloudflare (разово)
-cd vault-server
+cd .  # файлы в корне репозитория
 ```
 
 ### 2. Создать KV namespace (бесплатно)
