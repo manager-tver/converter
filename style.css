@@ -162,3 +162,5 @@ details p{color:var(--muted);font-size:14px;margin-top:8px}
 .vault-feats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px}
 @media(max-width:800px){.vault-feats{grid-template-columns:repeat(2,1fr)}.vault-head{flex-direction:column}}
 @media(max-width:520px){.vault-feats{grid-template-columns:1fr}.vault-list{grid-template-columns:repeat(2,1fr)}}
+.vault-left{color:var(--muted);font-size:11px}
+.vault-item .vault-saved{display:inline-block}
