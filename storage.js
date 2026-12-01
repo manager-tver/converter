@@ -21,8 +21,8 @@
   'use strict';
 
   // ---- Константы сжатия -----------------------------------------------------
-  const THRESHOLD_BYTES = 5 * 1024 * 1024; // сжимать, если > 5 МБ
-  const TARGET_BYTES = 1 * 1024 * 1024;   // стремимся к ~1 МБ
+  const THRESHOLD_BYTES = 3 * 1024 * 1024; // сжимать, если > 3 МБ
+  const TARGET_BYTES = 512 * 1024;         // стремимся к ~0.5 МБ (быстрая загрузка с телефона)
   const QUALITY_MIN = 0.1, QUALITY_MAX = 0.92;
   const THUMB_MAX = 240;                  // ширина миниатюры в px
 
@@ -330,23 +330,31 @@
     });
   }
 
+  // Список фото пользователя через Git Trees API (работает для старых и новых папок).
+  async function listFiles(user) {
+    const repo = getRepo();
+    const slug = slugUser(user);
+    const encoded = encodeURIComponent(user);
+    const prefixes = [VAULT_DIR + '/' + slug + '/', VAULT_DIR + '/' + encoded + '/'];
+    const tree = await ghGet('/repos/' + repo + '/git/trees/main?recursive=1');
+    if (!tree || !Array.isArray(tree.tree)) return [];
+    return tree.tree.filter((f) => f && f.type === 'blob' && f.sha &&
+      prefixes.some((p) => f.path && f.path.startsWith(p)) && f.path.endsWith('.jpg'));
+  }
+
+  // Очистка: удаляем все фото пользователя PARALLEL'ом (Promise.allSettled).
   async function apiClear(user) {
     const repo = getRepo();
-    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slugUser(user));
-    if (!data || !Array.isArray(data)) return { removed: 0 };
-    let removed = 0;
-    for (const f of data) {
-      if (f && f.type === 'file' && f.sha) {
-        try {
-          await ghDelete('/repos/' + repo + '/contents/' + encodeURI(f.path), {
-            message: 'vault: clear',
-            sha: f.sha,
-            branch: 'main',
-          });
-          removed++;
-        } catch (_) { /* продолжаем */ }
-      }
-    }
+    const files = await listFiles(user);
+    if (!files.length) return { removed: 0 };
+    const results = await Promise.allSettled(files.map((f) =>
+      ghDelete('/repos/' + repo + '/contents/' + encodeURI(f.path), {
+        message: 'vault: clear',
+        sha: f.sha,
+        branch: 'main',
+      })
+    ));
+    const removed = results.filter((r) => r.status === 'fulfilled').length;
     return { removed };
   }
 
@@ -405,11 +413,22 @@
     const user = getUser();
     if (!user) return;
     if (!confirm('Удалить все ваши фото? Это действие неотменяемо.')) return;
+    const clearBtn = $('storageClearAll');
+    if (clearBtn) { clearBtn.disabled = true; clearBtn.textContent = '⏳ Очистка…'; }
+    setProgress(10, 'Подготовка…');
     try {
+      setProgress(40, 'Удаление фото…');
       const j = await apiClear(user);
+      setProgress(80, 'Обновление…');
       toast(`Очищено: ${j.removed || 0} фото`);
       await render();
-    } catch (e) { toast('❌ Не удалось очистить: ' + (e.message || '')); }
+      setProgress(100, 'Готово');
+    } catch (e) {
+      toast('❌ Не удалось очистить: ' + (e.message || ''));
+    } finally {
+      if (clearBtn) { clearBtn.disabled = false; clearBtn.textContent = 'Очистить всё'; }
+      setTimeout(() => setProgress(0, ''), 1500);
+    }
   }
 
   // ---- Отрисовка списка ---------------------------------------------------------
