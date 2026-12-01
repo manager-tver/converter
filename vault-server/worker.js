@@ -50,15 +50,16 @@ function idFromKey(key) { return key.slice(key.lastIndexOf(':') + 1); }
 
 // ---- Загрузка --------------------------------------------------------------
 // Лёгкая загрузка: файл приходит ТЕЛом запроса (без разбора multipart,
-// что бывало бывало забирало лимит CPU на бесплатном тарифе Workers).
-// Метаданные — в query-параметрах, миниатюра — в заголовке.
+// что забирало лимит CPU на бесплатном тарифе Workers).
+// Короткие метаданные — в query-параметрах, миниатюра — в заголовке
+// (заголовки вмещают до ~16 КБ, что хватает для base64-миниатюры).
 async function handleUpload(request, env) {
   const url = new URL(request.url);
   const user = String(url.searchParams.get('user') || '').trim();
   const name = String(url.searchParams.get('name') || 'photo.jpg').slice(0, 200);
   const originalSize = Number(url.searchParams.get('originalSize') || 0);
   const compressed = url.searchParams.get('compressed') === '1';
-  const thumb = String(request.headers.get('x-vault-thumb') || '').slice(0, 200 * 1024);
+  const thumb = String(request.headers.get('x-vault-thumb') || '').slice(0, 150 * 1024);
 
   if (!user) return err(400, 'Нужен файл и имя пользователя');
   if (user.length > 40) return err(400, 'Имя слишком длинное');

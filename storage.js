@@ -217,7 +217,7 @@
         ok++;
       } catch (e) {
         console.error('[storage] ошибка загрузки', file.name, e);
-        toast(`❌ ${file.name}: не удалось загрузить`);
+        toast(`❌ ${file.name}: ${e.message || 'не удалось загрузить'}`);
       }
     }
     setProgress(100, 'Готово');
