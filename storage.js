@@ -130,14 +130,20 @@
   }
   async function apiUpload(meta, file) {
     const ep = getEndpoint();
-    const fd = new FormData();
-    fd.append('file', file, meta.name);
-    fd.append('user', meta.user);
-    fd.append('name', meta.name);
-    fd.append('thumb', meta.thumb);
-    fd.append('originalSize', String(meta.originalSize || 0));
-    fd.append('compressed', meta.compressed ? '1' : '0');
-    const r = await fetch(ep + '/photos', { method: 'POST', body: fd });
+    const q = new URLSearchParams({
+      user: meta.user,
+      name: meta.name,
+      originalSize: String(meta.originalSize || 0),
+      compressed: meta.compressed ? '1' : '0',
+    });
+    const r = await fetch(ep + '/photos?' + q.toString(), {
+      method: 'POST',
+      body: file,
+      headers: {
+        'Content-Type': 'image/jpeg',
+        'x-vault-thumb': meta.thumb || '',
+      },
+    });
     if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка загрузки');
     const j = await r.json();
     if (!j.ok) throw new Error(j.error || 'Ошибка сервера');
