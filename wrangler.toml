@@ -9,8 +9,6 @@ binding = "VAULT"
 id = "6dc690a42e4d4586ac9e1f96dd3e28dc"
 
 # Крон: каждый час — авто-удаление фото, истекших через 24 часа
-# (формат wrangler v4: events с type=schedule)
+# (формат wrangler v4: [triggers] crons)
 [triggers]
-events = [
-  { type = "schedule", cron = ["0 * * * *"] }
-]
+crons = ["0 * * * *"]
