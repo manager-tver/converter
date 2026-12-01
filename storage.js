@@ -186,21 +186,42 @@
     return VAULT_DIR + '/' + slugUser(user) + '/' + name;
   }
 
-  async function apiList(user) {
+  // Собрать список файлов папки пользователя. Сначала Contents API (он
+  // свежее Trees API — Trees API может отдавать закэшированное дерево,
+  // и удалённые фото сохранялись в списке). Если Contents пусто/404 —
+  // падаем на Trees API (для старых percent-encoded папок).
+  async function listFolder(user) {
     const repo = getRepo();
-    if (!repo) throw new Error('Не заполнен репозиторий');
-    // Используем Git Trees API — она корректно работает с любыми путями,
-    // включая старые percent-encoded (кириллица) и новые ASCII-slug.
-    // Собираем все пути папок пользователя: по slug и по старому encoded-имени.
     const slug = slugUser(user);
     const encoded = encodeURIComponent(user);
     const prefixes = [VAULT_DIR + '/' + slug + '/', VAULT_DIR + '/' + encoded + '/'];
 
-    const tree = await ghGet('/repos/' + repo + '/git/trees/main?recursive=1');
-    if (!tree || !Array.isArray(tree.tree)) return [];
-    const files = tree.tree.filter((f) => f && f.type === 'blob' &&
-      prefixes.some((p) => f.path && f.path.startsWith(p)) &&
-      f.path.endsWith('.jpg'));
+    // 1) Contents API по slug-папке (свежий список)
+    let files = [];
+    try {
+      const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slug);
+      if (Array.isArray(data) && data.length) {
+        files = data.filter((f) => f && f.type === 'file' && f.sha &&
+          f.path && f.path.endsWith('.jpg'));
+      }
+    } catch (_) { files = []; }
+
+    // 2) Если пусто — Trees API (старые percent-encoded папки)
+    if (!files.length) {
+      const tree = await ghGet('/repos/' + repo + '/git/trees/main?recursive=1');
+      if (tree && Array.isArray(tree.tree)) {
+        files = tree.tree.filter((f) => f && f.type === 'blob' && f.sha &&
+          prefixes.some((p) => f.path && f.path.startsWith(p)) &&
+          f.path.endsWith('.jpg'));
+      }
+    }
+    return files;
+  }
+
+  async function apiList(user) {
+    const repo = getRepo();
+    if (!repo) throw new Error('Не заполнен репозиторий');
+    const files = await listFolder(user);
 
     const now = Date.now() / 1000;
     const threshold = now - RETENTION_MS / 1000;
@@ -332,14 +353,8 @@
 
   // Список фото пользователя через Git Trees API (работает для старых и новых папок).
   async function listFiles(user) {
-    const repo = getRepo();
-    const slug = slugUser(user);
-    const encoded = encodeURIComponent(user);
-    const prefixes = [VAULT_DIR + '/' + slug + '/', VAULT_DIR + '/' + encoded + '/'];
-    const tree = await ghGet('/repos/' + repo + '/git/trees/main?recursive=1');
-    if (!tree || !Array.isArray(tree.tree)) return [];
-    return tree.tree.filter((f) => f && f.type === 'blob' && f.sha &&
-      prefixes.some((p) => f.path && f.path.startsWith(p)) && f.path.endsWith('.jpg'));
+    // Используем listFolder: Contents API (свежий) + падение на Trees API.
+    return listFolder(user);
   }
 
   // Очистка: удаляем все фото с ограниченной параллельностью + повтором
