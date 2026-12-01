@@ -280,6 +280,36 @@
     setTimeout(() => URL.revokeObjectURL(u), 1500);
   }
 
+  // Скачать все фото последовательно (браузеры блокируют скачивание одного
+  // blob-URL за другим, поэтому запускаем с задержкой между фото).
+  async function downloadAll(recs) {
+    if (!recs || !recs.length) { toast('Нет фото для скачивания'); return; }
+    const btn = $('storageDownloadAll');
+    const orig = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Скачиваю…'; }
+    let ok = 0, fail = 0;
+    try {
+      for (let i = 0; i < recs.length; i++) {
+        const r = recs[i];
+        setProgress(Math.round((i / recs.length) * 100), `Скачивание ${i + 1}/${recs.length}: ${r.name}`);
+        try {
+          await apiDownload(r);
+          ok++;
+        } catch (e) {
+          fail++;
+        }
+        // пауза — дать браузеру обработать скачивание предыдущего blob
+        await new Promise((res) => setTimeout(res, 350));
+      }
+      setProgress(100, 'Готово');
+      if (fail === 0) toast(`✅ Скачано всех ${ok} фото`);
+      else toast(`✅ Скачано ${ok}, не удалось ${fail}`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = orig || '⬇ Скачать все'; }
+      setTimeout(() => setProgress(0, ''), 1500);
+    }
+  }
+
   async function apiDeleteOne(rec) {
     const repo = getRepo();
     await ghDelete('/repos/' + repo + '/contents/' + encodeURI(rec.path), {
@@ -395,10 +425,14 @@
       wrap.innerHTML = '';
       if (empty) empty.hidden = false;
       if (count) count.textContent = '0 фото';
+      const dlAll = $('storageDownloadAll');
+      if (dlAll) dlAll.disabled = true;
       updateStats([]);
       return;
     }
     if (empty) empty.hidden = true;
+    const dlAll = $('storageDownloadAll');
+    if (dlAll) dlAll.disabled = false;
 
     wrap.innerHTML = recs.map((r) => {
       const left = Math.max(0, Math.floor((r.expiresAt - Date.now()) / 3600000));
@@ -521,6 +555,12 @@
     // кнопка очистки
     const clearBtn = $('storageClearAll');
     if (clearBtn) clearBtn.onclick = clearAll;
+
+    // кнопка скачать все
+    const dlAllBtn = $('storageDownloadAll');
+    if (dlAllBtn) dlAllBtn.onclick = () => {
+      apiList(getUser()).then(downloadAll).catch((e) => toast('❌ ' + (e.message || 'Не удалось загрузить список')));
+    };
 
     // перезагрузка списка при возвращении на страницу
     document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
