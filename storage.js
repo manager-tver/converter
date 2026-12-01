@@ -2,17 +2,19 @@
   ConvertLab — Хранилище фото (Photo Vault)
   -------------------------------------------------------------------
   Клиентская часть. Полностью изолирована от конвертера (app.js).
-  Фото обрабатываются и сжимаются в браузере, а хранятся на общем
-  сервере (Cloudflare Worker + KV, бесплатно, без карты):
-  - Авто-сжатие при загрузке: фото тяжелее THRESHOLD_BYTES (5 МБ)
-    перекодировываются в JPEG с пониженным качеством до TARGET_BYTES
-    (~1 МБ) — размеры (resolution) НЕ меняются, теряется качество.
-    Меньше порога — как есть.
-  - Хранение 24 часа: сервер кроном удаляет истекшие фото.
-  - Изоляция: фото привязаны к «имени пользователя». При том же
-    имени на телефоне и ПК видите свои фото на любом устройстве.
-  - Скачивание: с телефона/ПК любое устройство при том же имени.
-  - Удаление: одно фото или все свои фото одной кнопкой.
+
+  Хранение — на GitHub (доступно из России, бесплатно):
+  - Фото сжимаются в браузере (если > 5 МБ → ~1 МБ, размеры не меняются).
+  - Загружаются в GitHub-репозиторий как файлы, через GitHub API.
+  - Список / скачивание / удаление — тоже через GitHub API.
+  - Авто-удаление через 24 часа — через GitHub Actions (крон, см.
+    .github/workflows/vault-cleanup.yml), запускается сам.
+  - Изоляция: фото в подпапке по имени пользователя — видите только свои.
+
+  Настройки (сохраняются в localStorage):
+  - GitHub токен (Personal Access Token, scope: repo)
+  - Репозиторий (owner/repo, где хранятся фото)
+  - Имя пользователя
 */
 
 (function () {
@@ -24,8 +26,12 @@
   const QUALITY_MIN = 0.1, QUALITY_MAX = 0.92;
   const THUMB_MAX = 240;                  // ширина миниатюры в px
 
+  const RETENTION_MS = 24 * 60 * 60 * 1000; // 24 часа
+  const VAULT_DIR = 'vault';                 // папка фото в репозитории
+
   // ---- Ключи localStorage ----------------------------------------------------
-  const ENDPOINT_KEY = 'cl_vault_endpoint';
+  const TOKEN_KEY = 'cl_vault_token';
+  const REPO_KEY = 'cl_vault_repo';
   const USER_KEY = 'cl_storage_user';
 
   // ---- Утилиты --------------------------------------------------------------
@@ -40,21 +46,22 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
 
-  function getEndpoint() {
-    let u = '';
-    try { u = localStorage.getItem(ENDPOINT_KEY) || ''; } catch (_) {}
-    return u.trim().replace(/\/+$/, ''); // убираем ведущие/последние слэши
-  }
-  function setEndpoint(url) {
-    try { localStorage.setItem(ENDPOINT_KEY, (url || '').trim()); } catch (_) {}
-  }
-  function getUser() {
-    let u = '';
-    try { u = localStorage.getItem(USER_KEY) || ''; } catch (_) {}
-    return u.trim();
-  }
-  function setUser(name) {
-    try { localStorage.setItem(USER_KEY, name.trim()); } catch (_) {}
+  function getToken() { try { return (localStorage.getItem(TOKEN_KEY) || '').trim(); } catch (_) { return ''; } }
+  function setToken(t) { try { localStorage.setItem(TOKEN_KEY, (t || '').trim()); } catch (_) {} }
+  function getRepo() { try { return (localStorage.getItem(REPO_KEY) || '').trim().replace(/\/+$/, ''); } catch (_) { return ''; } }
+  function setRepo(r) { try { localStorage.setItem(REPO_KEY, (r || '').trim().replace(/\/+$/, '')); } catch (_) {} }
+  function getUser() { try { return (localStorage.getItem(USER_KEY) || '').trim(); } catch (_) { return ''; } }
+  function setUser(name) { try { localStorage.setItem(USER_KEY, name.trim()); } catch (_) {} }
+
+  // base64 из ArrayBuffer (эффективно, по кускам)
+  function arrayBufferToBase64(buf) {
+    const bytes = new Uint8Array(buf);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
   }
 
   // ---- Сжатие и миниатюры (в браузере) -----------------------------------------
@@ -119,72 +126,175 @@
     } finally { img.close && img.close(); }
   }
 
-  // ---- HTTP-запросы к серверу -------------------------------------------------
+  // ---- GitHub API ------------------------------------------------------------
+  const API = 'https://api.github.com';
+  function ghHeaders() {
+    return {
+      'Authorization': 'token ' + getToken(),
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+  }
+  async function ghGet(path) {
+    const r = await fetch(API + path, { headers: ghHeaders() });
+    if (r.status === 401) throw new Error('Неверный GitHub-токен (проверьте токен)');
+    if (r.status === 404) return null; // папка не существует — пусто
+    if (r.status === 403) throw new Error('Лимит API GitHub (подождите или проверьте токен)');
+    if (!r.ok) throw new Error((await ghErr(r)) || 'Ошибка запроса GitHub');
+    return r.json();
+  }
+  async function ghPut(path, body) {
+    const r = await fetch(API + path, {
+      method: 'PUT',
+      headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (r.status === 409) throw new Error('Файл уже существует');
+    if (!r.ok) throw new Error((await ghErr(r)) || 'Ошибка загрузки в GitHub');
+    return r.json();
+  }
+  async function ghDelete(path, body) {
+    const r = await fetch(API + path, {
+      method: 'DELETE',
+      headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error((await ghErr(r)) || 'Ошибка удаления');
+    return r.json();
+  }
+  async function ghErr(r) {
+    try { const j = await r.json(); return j.message || ''; } catch (_) { return ''; }
+  }
+
+  // Пут в репозитории для фото: vault/{user}/{sec}_{id}.jpg
+  function photoPath(user, sec, id, thumb) {
+    const name = (sec + '_' + id) + (thumb ? '_thumb.jpg' : '.jpg');
+    return VAULT_DIR + '/' + encodeURIComponent(user) + '/' + name;
+  }
+
   async function apiList(user) {
-    const ep = getEndpoint();
-    const r = await fetch(ep + '/photos?user=' + encodeURIComponent(user), { method: 'GET' });
-    if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка запроса');
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'Ошибка сервера');
-    return j.photos || [];
+    const repo = getRepo();
+    if (!repo) throw new Error('Не заполнен репозиторий');
+    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + encodeURIComponent(user));
+    if (!data || !Array.isArray(data)) return [];
+    const now = Date.now() / 1000;
+    const threshold = now - RETENTION_MS / 1000;
+    // группируем: полное фото + миниатюра
+    const thumbs = {};
+    const photos = [];
+    for (const f of data) {
+      if (!f || !f.name || f.type !== 'file') continue;
+      if (f.name.endsWith('_thumb.jpg')) {
+        const base = f.name.replace(/_thumb\.jpg$/, '.jpg');
+        thumbs[base] = f;
+      } else if (f.name.endsWith('.jpg')) {
+        photos.push(f);
+      }
+    }
+    const out = [];
+    for (const f of photos) {
+      const sec = parseInt(String(f.name).split('_')[0], 10);
+      // скрываем истекшие (крон их удалит)
+      if (!sec || sec < threshold) continue;
+      const thumbFile = thumbs[f.name];
+      out.push({
+        id: String(f.name).split('_')[1].replace('.jpg', ''),
+        name: f.name,
+        size: f.size || 0,
+        sec,
+        addedAt: sec * 1000,
+        expiresAt: sec * 1000 + RETENTION_MS,
+        thumb: thumbFile ? (thumbFile.download_url || '') : (f.download_url || ''),
+        path: f.path,
+        sha: f.sha,
+      });
+    }
+    out.sort((a, b) => b.addedAt - a.addedAt);
+    return out;
   }
+
   async function apiUpload(meta, file) {
-    const ep = getEndpoint();
-    const q = new URLSearchParams({
-      user: meta.user,
-      name: meta.name,
-      originalSize: String(meta.originalSize || 0),
-      compressed: meta.compressed ? '1' : '0',
+    const repo = getRepo();
+    const user = meta.user;
+    const sec = Math.floor(Date.now() / 1000);
+    const id = Math.random().toString(36).slice(2, 8);
+    const base = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+
+    // миниатюра
+    let thumbB64 = '';
+    try { thumbB64 = arrayBufferToBase64(await (await fetch(meta.thumbDataUrl)).arrayBuffer()); }
+    catch (_) { thumbB64 = ''; }
+
+    // загружаем полное фото
+    const path = photoPath(user, sec, id, false);
+    await ghPut('/repos/' + repo + '/contents/' + encodeURI(path), {
+      message: 'vault: add photo',
+      content: arrayBufferToBase64(await file.arrayBuffer()),
+      branch: 'main',
     });
-    const r = await fetch(ep + '/photos?' + q.toString(), {
-      method: 'POST',
-      body: file,
-      headers: {
-        'Content-Type': 'image/jpeg',
-        'x-vault-thumb': meta.thumb || '',
-      },
-    });
-    if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка загрузки');
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'Ошибка сервера');
-    return j;
+    // загружаем миниатюру
+    if (thumbB64) {
+      const thumbPath = photoPath(user, sec, id, true);
+      try {
+        await ghPut('/repos/' + repo + '/contents/' + encodeURI(thumbPath), {
+          message: 'vault: add thumb',
+          content: thumbB64,
+          branch: 'main',
+        });
+      } catch (_) { /* миниатюра не критична */ }
+    }
+    return { id, sec, name: base, size: file.size };
   }
-  async function apiDeleteOne(id, user) {
-    const ep = getEndpoint();
-    const r = await fetch(ep + '/photos/' + encodeURIComponent(id) + '?user=' + encodeURIComponent(user), { method: 'DELETE' });
-    if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка удаления');
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'Ошибка сервера');
-    return j;
-  }
-  async function apiClear(user) {
-    const ep = getEndpoint();
-    const r = await fetch(ep + '/photos?user=' + encodeURIComponent(user), { method: 'DELETE' });
-    if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка удаления');
-    const j = await r.json();
-    if (!j.ok) throw new Error(j.error || 'Ошибка сервера');
-    return j;
-  }
-  async function apiDownload(id, user, fname) {
-    const ep = getEndpoint();
-    const r = await fetch(ep + '/photos/' + encodeURIComponent(id) + '?user=' + encodeURIComponent(user));
-    if (!r.ok) throw new Error((await safeErr(r)) || 'Ошибка скачивания');
+
+  async function apiDownload(rec) {
+    // скачиваем через raw-URL (поддерживает CORS)
+    const url = rec.download_url || (API + '/repos/' + getRepo() + '/contents/' + encodeURI(rec.path) + '?ref=main');
+    const r = await fetch(url, { headers: rec.download_url ? {} : ghHeaders() });
+    if (!r.ok) throw new Error((await ghErr(r)) || 'Ошибка скачивания');
     const blob = await r.blob();
-    const url = URL.createObjectURL(blob);
+    const u = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = fname;
+    a.href = u; a.download = rec.name || 'photo.jpg';
     document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setTimeout(() => URL.revokeObjectURL(u), 1500);
   }
-  async function safeErr(r) {
-    try { const j = await r.json(); return j.error || ''; } catch (_) { return ''; }
+
+  async function apiDeleteOne(rec) {
+    const repo = getRepo();
+    await ghDelete('/repos/' + repo + '/contents/' + encodeURI(rec.path), {
+      message: 'vault: delete photo',
+      sha: rec.sha,
+      branch: 'main',
+    });
+  }
+
+  async function apiClear(user) {
+    const repo = getRepo();
+    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + encodeURIComponent(user));
+    if (!data || !Array.isArray(data)) return { removed: 0 };
+    let removed = 0;
+    for (const f of data) {
+      if (f && f.type === 'file' && f.sha) {
+        try {
+          await ghDelete('/repos/' + repo + '/contents/' + encodeURI(f.path), {
+            message: 'vault: clear',
+            sha: f.sha,
+            branch: 'main',
+          });
+          removed++;
+        } catch (_) { /* продолжаем */ }
+      }
+    }
+    return { removed };
   }
 
   // ---- Загрузка --------------------------------------------------------------
   async function handleFiles(files) {
     const user = getUser();
     if (!user) { toast('Сначала введите ваше имя'); $('storageUser') && $('storageUser').focus(); return; }
-    if (!getEndpoint()) { toast('Сначала введите адрес сервера хранилища'); $('storageEndpoint') && $('storageEndpoint').focus(); return; }
+    if (!getToken()) { toast('Сначала введите GitHub-токен'); $('storageToken') && $('storageToken').focus(); return; }
+    if (!getRepo()) { toast('Сначала введите репозиторий (owner/repo)'); $('storageRepo') && $('storageRepo').focus(); return; }
 
     const list = Array.from(files).filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name));
     if (!list.length) { toast('Выберите фото (изображения)'); return; }
@@ -210,9 +320,9 @@
         await apiUpload({
           user,
           name: base + '.jpg',
-          thumb,
+          thumbDataUrl: thumb,
           originalSize,
-          compressed
+          compressed,
         }, storedBlob);
         ok++;
       } catch (e) {
@@ -226,9 +336,9 @@
   }
 
   // ---- Удаление --------------------------------------------------------------
-  async function deletePhoto(id) {
-    try { await apiDeleteOne(id, getUser()); await render(); toast('Фото удалено'); }
-    catch (e) { toast('❌ Не удалось удалить фото'); }
+  async function deletePhoto(rec) {
+    try { await apiDeleteOne(rec); await render(); toast('Фото удалено'); }
+    catch (e) { toast('❌ Не удалось удалить фото: ' + (e.message || '')); }
   }
   async function clearAll() {
     const user = getUser();
@@ -238,7 +348,7 @@
       const j = await apiClear(user);
       toast(`Очищено: ${j.removed || 0} фото`);
       await render();
-    } catch (e) { toast('❌ Не удалось очистить'); }
+    } catch (e) { toast('❌ Не удалось очистить: ' + (e.message || '')); }
   }
 
   // ---- Отрисовка списка ---------------------------------------------------------
@@ -249,7 +359,7 @@
     const count = $('storageCount');
     if (!wrap) return;
 
-    if (!user || !getEndpoint()) {
+    if (!user || !getToken() || !getRepo()) {
       wrap.innerHTML = '';
       if (empty) empty.hidden = false;
       if (count) count.textContent = '0 фото';
@@ -259,9 +369,7 @@
 
     let recs = [];
     try { recs = await apiList(user); }
-    catch (e) { console.error('[storage]', e); toast('❌ Не удалось загрузить список фото'); }
-
-    recs.sort((a, b) => b.addedAt - a.addedAt);
+    catch (e) { console.error('[storage]', e); toast('❌ ' + (e.message || 'Не удалось загрузить список фото')); }
 
     if (!recs.length) {
       wrap.innerHTML = '';
@@ -273,14 +381,13 @@
     if (empty) empty.hidden = true;
 
     wrap.innerHTML = recs.map((r) => {
-      const saved = r.compressed ? Math.max(0, r.originalSize - r.size) : 0;
       const left = Math.max(0, Math.floor((r.expiresAt - Date.now()) / 3600000));
       return `
         <div class="vault-item" data-id="${escapeHtml(r.id)}">
           <img class="vault-thumb" src="${r.thumb || ''}" alt="${escapeHtml(r.name)}" loading="lazy">
           <div class="vault-meta">
             <strong title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</strong>
-            <span>${fmtSize(r.size)}${r.compressed ? ` • ${fmtSize(saved)} сэкономлено` : ''}<br><span class="vault-left">⏱ осталось ${left} ч</span></span>
+            <span>${fmtSize(r.size)}<br><span class="vault-left">⏱ осталось ${left} ч</span></span>
           </div>
           <div class="vault-actions">
             <button class="icon-btn vault-dl" data-id="${escapeHtml(r.id)}" data-name="${escapeHtml(r.name)}" title="Скачать">⬇</button>
@@ -296,19 +403,21 @@
     updateStats(recs);
 
     wrap.querySelectorAll('.vault-dl').forEach((b) => b.onclick = () => {
-      apiDownload(b.dataset.id, getUser(), b.dataset.name || 'photo.jpg')
-        .catch((e) => toast('❌ Не удалось скачать'));
+      const rec = recs.find((x) => x.id === b.dataset.id);
+      if (rec) apiDownload(rec).catch((e) => toast('❌ Не удалось скачать: ' + (e.message || '')));
     });
-    wrap.querySelectorAll('.vault-del').forEach((b) => b.onclick = () => deletePhoto(b.dataset.id));
+    wrap.querySelectorAll('.vault-del').forEach((b) => b.onclick = () => {
+      const rec = recs.find((x) => x.id === b.dataset.id);
+      if (rec) deletePhoto(rec);
+    });
   }
 
   function updateStats(recs) {
     const el = $('storageStats');
     if (!el) return;
-    if (!recs.length) { el.innerHTML = '<span>0 фото • 0 МБ сохранено • 0 МБ сэкономлено</span>'; return; }
+    if (!recs.length) { el.innerHTML = '<span>0 фото • 0 МБ сохранено</span>'; return; }
     const total = recs.reduce((a, r) => a + r.size, 0);
-    const saved = recs.filter((r) => r.compressed).reduce((a, r) => a + Math.max(0, r.originalSize - r.size), 0);
-    el.innerHTML = `<span><b>${recs.length}</b> фото</span><span><b>${fmtSize(total)}</b> сохранено</span><span><b class="vault-saved">${fmtSize(saved)}</b> сэкономлено сжатием</span>`;
+    el.innerHTML = `<span><b>${recs.length}</b> фото</span><span><b>${fmtSize(total)}</b> сохранено</span><span><b>24 ч</b> срок хранения</span>`;
   }
 
   // ---- Прогресс / toast ---------------------------------------------------------
@@ -331,17 +440,30 @@
 
   // ---- Инициализация ----------------------------------------------------------
   function init() {
-    // адрес сервера
-    const epInput = $('storageEndpoint');
-    if (epInput) {
-      epInput.value = getEndpoint();
-      epInput.addEventListener('change', () => {
-        const v = epInput.value.trim();
-        if (!v) { toast('Введите адрес сервера'); epInput.value = getEndpoint(); return; }
-        if (!/^https?:\/\//i.test(v)) { toast('Адрес должен начинаться с http:// или https://'); epInput.value = getEndpoint(); return; }
-        setEndpoint(v);
+    // GitHub-токен
+    const tokenInput = $('storageToken');
+    if (tokenInput) {
+      tokenInput.value = getToken();
+      tokenInput.addEventListener('change', () => {
+        const v = tokenInput.value.trim();
+        if (!v) { toast('Введите токен'); tokenInput.value = getToken(); return; }
+        setToken(v);
         render();
-        toast('Адрес сервера сохранён');
+        toast('Токен сохранён');
+      });
+    }
+
+    // репозиторий
+    const repoInput = $('storageRepo');
+    if (repoInput) {
+      repoInput.value = getRepo();
+      repoInput.addEventListener('change', () => {
+        const v = repoInput.value.trim();
+        if (!v) { toast('Введите репозиторий'); repoInput.value = getRepo(); return; }
+        if (!/^[^/\s]+\/[^/\s]+$/.test(v)) { toast('Формат: owner/repo'); repoInput.value = getRepo(); return; }
+        setRepo(v);
+        render();
+        toast('Репозиторий сохранён');
       });
     }
 
