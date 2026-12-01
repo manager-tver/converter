@@ -167,16 +167,29 @@
     try { const j = await r.json(); return j.message || ''; } catch (_) { return ''; }
   }
 
-  // Пут в репозитории для фото: vault/{user}/{sec}_{id}.jpg
+  // Имя пользователя -> ASCII-safe папка (base64). GitHub Contents API
+  // некорректен с не-ASCII путями (кириллица), поэтому храним в ASCII.
+  function slugUser(user) {
+    try {
+      const b = btoa(unescape(encodeURIComponent(String(user || ''))));
+      const s = b.replace(/[^A-Za-z0-9_-]/g, '');
+      if (s.length >= 2) return s;
+    } catch (_) { /* ниже падение */ }
+    let h = 5381;
+    for (const ch of String(user || '')) h = ((h << 5) + h + ch.charCodeAt(0)) | 0;
+    return 'u' + (h >>> 0).toString(36);
+  }
+
+  // Пут в репозитории для фото: vault/{user-ascii}/{sec}_{id}.jpg
   function photoPath(user, sec, id, thumb) {
     const name = (sec + '_' + id) + (thumb ? '_thumb.jpg' : '.jpg');
-    return VAULT_DIR + '/' + encodeURIComponent(user) + '/' + name;
+    return VAULT_DIR + '/' + slugUser(user) + '/' + name;
   }
 
   async function apiList(user) {
     const repo = getRepo();
     if (!repo) throw new Error('Не заполнен репозиторий');
-    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + encodeURIComponent(user));
+    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slugUser(user));
     if (!data || !Array.isArray(data)) return [];
     const now = Date.now() / 1000;
     const threshold = now - RETENTION_MS / 1000;
@@ -248,9 +261,16 @@
   }
 
   async function apiDownload(rec) {
-    // скачиваем через raw-URL (поддерживает CORS)
-    const url = rec.download_url || (API + '/repos/' + getRepo() + '/contents/' + encodeURI(rec.path) + '?ref=main');
-    const r = await fetch(url, { headers: rec.download_url ? {} : ghHeaders() });
+    // скачиваем через raw.githubusercontent.com (CORS-friendly, без токеная)
+    const raw = 'https://raw.githubusercontent.com/' + getRepo() + '/main/' + rec.path;
+    const url = rec.download_url || raw;
+    let r;
+    try {
+      r = await fetch(url);
+    } catch (_) {
+      // падение на Contents API с токеном
+      r = await fetch(API + '/repos/' + getRepo() + '/contents/' + encodeURI(rec.path) + '?ref=main', { headers: ghHeaders() });
+    }
     if (!r.ok) throw new Error((await ghErr(r)) || 'Ошибка скачивания');
     const blob = await r.blob();
     const u = URL.createObjectURL(blob);
@@ -271,7 +291,7 @@
 
   async function apiClear(user) {
     const repo = getRepo();
-    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + encodeURIComponent(user));
+    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slugUser(user));
     if (!data || !Array.isArray(data)) return { removed: 0 };
     let removed = 0;
     for (const f of data) {
