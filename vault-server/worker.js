@@ -49,31 +49,31 @@ function blobKey(user, id) { return `blob:${user}:${id}`; }
 function idFromKey(key) { return key.slice(key.lastIndexOf(':') + 1); }
 
 // ---- Загрузка --------------------------------------------------------------
+// Лёгкая загрузка: файл приходит ТЕЛом запроса (без разбора multipart,
+// что бывало бывало забирало лимит CPU на бесплатном тарифе Workers).
+// Метаданные — в query-параметрах, миниатюра — в заголовке.
 async function handleUpload(request, env) {
-  let form;
-  try {
-    form = await request.formData();
-  } catch (_) {
-    return err(400, 'Некорректные данные запроса');
-  }
+  const url = new URL(request.url);
+  const user = String(url.searchParams.get('user') || '').trim();
+  const name = String(url.searchParams.get('name') || 'photo.jpg').slice(0, 200);
+  const originalSize = Number(url.searchParams.get('originalSize') || 0);
+  const compressed = url.searchParams.get('compressed') === '1';
+  const thumb = String(request.headers.get('x-vault-thumb') || '').slice(0, 200 * 1024);
 
-  const file = form.get('file');
-  const user = String(form.get('user') || '').trim();
-  const name = String(form.get('name') || 'photo.jpg').slice(0, 200);
-  const thumb = String(form.get('thumb') || '').slice(0, 250 * 1024);
-  const originalSize = Number(form.get('originalSize') || 0);
-  const compressed = form.get('compressed') === '1';
-
-  if (!file || !user) return err(400, 'Нужен файл и имя пользователя');
+  if (!user) return err(400, 'Нужен файл и имя пользователя');
   if (user.length > 40) return err(400, 'Имя слишком длинное');
-  if (!file.type || !file.type.startsWith('image/')) {
+
+  const ctype = request.headers.get('content-type') || '';
+  if (ctype && !ctype.startsWith('image/')) {
     return err(400, 'Можно загружать только изображения');
   }
-  if (file.size > MAX_UPLOAD) {
+
+  const buf = await request.arrayBuffer();
+  if (!buf || buf.byteLength === 0) return err(400, 'Файл пуст');
+  if (buf.byteLength > MAX_UPLOAD) {
     return err(413, 'Файл слишком большой (максимум 8 МБ после сжатия)');
   }
 
-  const buf = await file.arrayBuffer();
   const id = crypto.randomUUID();
   const now = Date.now();
   const expiresAt = now + RETENTION_MS;
