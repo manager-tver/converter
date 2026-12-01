@@ -136,7 +136,9 @@
     };
   }
   async function ghGet(path) {
-    const r = await fetch(API + path, { headers: ghHeaders() });
+    // no-store: не кэшировать в браузере — иначе удалённые фото
+    // сохраняются в списке (GitHub Contents API может отдавать TTL-кэш).
+    const r = await fetch(API + path, { headers: ghHeaders(), cache: 'no-store' });
     if (r.status === 401) throw new Error('Неверный GitHub-токен (проверьте токен)');
     if (r.status === 404) return null; // папка не существует — пусто
     if (r.status === 403) throw new Error('Лимит API GitHub (подождите или проверьте токен)');
@@ -196,10 +198,11 @@
     const encoded = encodeURIComponent(user);
     const prefixes = [VAULT_DIR + '/' + slug + '/', VAULT_DIR + '/' + encoded + '/'];
 
-    // 1) Contents API по slug-папке (свежий список)
+    // 1) Contents API по slug-папке (свежий список) — cache-buster, чтобы
+    //    обходить TTL-кэш GitHub, после которого удалённые фото исчезали.
     let files = [];
     try {
-      const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slug);
+      const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slug + '?cb=' + Date.now());
       if (Array.isArray(data) && data.length) {
         files = data.filter((f) => f && f.type === 'file' && f.sha &&
           f.path && f.path.endsWith('.jpg'));
@@ -442,8 +445,27 @@
   }
 
   // ---- Удаление --------------------------------------------------------------
+  // Мгновенно показываем пустой список (оптимистично), чтобы удалённые
+  // фото исчезли со страницы сразу — без ожидания API-кэша GitHub.
+  function showEmpty() {
+    const wrap = $('storageList');
+    const empty = $('storageEmpty');
+    const count = $('storageCount');
+    const dlAll = $('storageDownloadAll');
+    if (wrap) wrap.innerHTML = '';
+    if (empty) empty.hidden = false;
+    if (count) count.textContent = '0 фото';
+    if (dlAll) dlAll.disabled = true;
+    updateStats([]);
+  }
+
   async function deletePhoto(rec) {
-    try { await apiDeleteOne(rec); await render(); toast('Фото удалено'); }
+    try {
+      await apiDeleteOne(rec);
+      showEmpty();          // мгновенно убрать с экрана
+      await render();       // и переспросить свежий список
+      toast('Фото удалено');
+    }
     catch (e) { toast('❌ Не удалось удалить фото: ' + (e.message || '')); }
   }
   async function clearAll() {
@@ -461,7 +483,8 @@
       });
       setProgress(92, 'Обновление списка…');
       toast(`Очищено: ${j.removed || 0} фото`);
-      await render();
+      showEmpty();          // мгновенно убрать все фото с экрана
+      await render();       // и переспросить свежий список (cache-buster)
       setProgress(100, 'Готово');
     } catch (e) {
       toast('❌ Не удалось очистить: ' + (e.message || ''));
