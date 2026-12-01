@@ -207,12 +207,15 @@
     <div class="vault-head">
       <div>
         <h2>📦 Хранилище фото</h2>
-        <p>Загружайте фото с телефона — они <b>сжимаются</b> и хранятся <b>локально в браузере</b>. Без сервера, без учётки, без отправки в интернет.</p>
+        <p>Загружайте фото с телефона — они <b>сжимаются</b> и отправляются на общий сервер. Зайдите с любого устройства под тем же именем — получите свои фото. <b>Фото хранятся 24 часа</b>, потом автоматически удаляются.</p>
       </div>
       <div class="vault-user-box">
-        <label for="storageUser">Ваше имя</label>
+        <label for="storageEndpoint">Адрес сервера хранилища</label>
+        <input type="text" id="storageEndpoint" placeholder="https://...workers.dev" maxlength="200" autocomplete="off">
+        <small>Скопируйте адрес после развёртывания сервера</small>
+        <label for="storageUser" style="margin-top:8px">Ваше имя</label>
         <input type="text" id="storageUser" placeholder="например, Иван" maxlength="30" autocomplete="off">
-        <small>Изолирует фото от других людей на общем устройстве</small>
+        <small>Изолирует фото от других людей — видите только свои</small>
       </div>
     </div>
 
@@ -222,7 +225,7 @@
       <input type="file" id="storageInput" accept="image/*" multiple hidden>
       <div class="upload-icon">📤</div>
       <h3>Перетащите фото или нажмите</h3>
-      <p>Фото тяжелее <b>5 МБ</b> автоматически сжимаются до <b>~1 МБ</b> без изменения размеров</p>
+      <p>Фото тяжелее <b>5 МБ</b> автоматически сжимаются до <b>~1 МБ</b> без изменения размеров • хранятся <b>24 часа</b></p>
       <button class="btn btn-primary btn-lg" id="storageBrowse">Выбрать фото</button>
       <div class="progress-wrap" id="storageProgress" hidden>
         <div class="progress-bar"><div id="storageProgressFill"></div></div>
@@ -240,9 +243,9 @@
 
     <div class="vault-feats">
       <div class="feat"><span>⚡</span><b>Сжатие на лету</b><p>Большие фото становятся в 5× легче без потери размеров.</p></div>
-      <div class="feat"><span>🔒</span><b>100% локально</b><p>Файлы не уходят на сервер — только в ваш браузер.</p></div>
-      <div class="feat"><span>👤</span><b>Изолировано</b><p>Вводите имя — видите только свои фото.</p></div>
-      <div class="feat"><span>🕑</span><b>Временное</b><p>Фото переживают перезагрузку, но очищаются с браузером.</p></div>
+      <div class="feat"><span>📡</span><b>С любого устройства</b><p>Загружали с телефона — скачивайте с ПК при том же имени.</p></div>
+      <div class="feat"><span>👤</span><b>Изолировано</b><p>Вводите имя — видите только свои фото, доступны всем.</p></div>
+      <div class="feat"><span>🕑</span><b>Авто-очистка</b><p>Фото хранятся 24 часа, потом сервер их удаляет.</p></div>
     </div>
   </div>
 </section>

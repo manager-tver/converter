@@ -1,0 +1,14 @@
+name = "convertlab-vault"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+# KV namespace — создать в аккаунте Cloudflare (бесплатно)
+# Пример: wrangler kv:namespace create VAULT
+[[kv_namespaces]]
+binding = "VAULT"
+id = "вставьте_id_namespace_сюда"
+
+# Крон: каждый час — авто-удаление фото, истекших через 24 часа
+[[triggers]]
+cron = ["0 * * * *"]
