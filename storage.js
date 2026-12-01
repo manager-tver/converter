@@ -189,36 +189,47 @@
   async function apiList(user) {
     const repo = getRepo();
     if (!repo) throw new Error('Не заполнен репозиторий');
-    const data = await ghGet('/repos/' + repo + '/contents/' + VAULT_DIR + '/' + slugUser(user));
-    if (!data || !Array.isArray(data)) return [];
+    // Используем Git Trees API — она корректно работает с любыми путями,
+    // включая старые percent-encoded (кириллица) и новые ASCII-slug.
+    // Собираем все пути папок пользователя: по slug и по старому encoded-имени.
+    const slug = slugUser(user);
+    const encoded = encodeURIComponent(user);
+    const prefixes = [VAULT_DIR + '/' + slug + '/', VAULT_DIR + '/' + encoded + '/'];
+
+    const tree = await ghGet('/repos/' + repo + '/git/trees/main?recursive=1');
+    if (!tree || !Array.isArray(tree.tree)) return [];
+    const files = tree.tree.filter((f) => f && f.type === 'blob' &&
+      prefixes.some((p) => f.path && f.path.startsWith(p)) &&
+      f.path.endsWith('.jpg'));
+
     const now = Date.now() / 1000;
     const threshold = now - RETENTION_MS / 1000;
     // группируем: полное фото + миниатюра
     const thumbs = {};
     const photos = [];
-    for (const f of data) {
-      if (!f || !f.name || f.type !== 'file') continue;
-      if (f.name.endsWith('_thumb.jpg')) {
-        const base = f.name.replace(/_thumb\.jpg$/, '.jpg');
-        thumbs[base] = f;
-      } else if (f.name.endsWith('.jpg')) {
+    for (const f of files) {
+      const base = f.path.split('/').pop();
+      if (base.endsWith('_thumb.jpg')) {
+        thumbs[base.replace(/_thumb\.jpg$/, '.jpg')] = f;
+      } else {
         photos.push(f);
       }
     }
     const out = [];
     for (const f of photos) {
-      const sec = parseInt(String(f.name).split('_')[0], 10);
+      const name = f.path.split('/').pop();
+      const sec = parseInt(String(name).split('_')[0], 10);
       // скрываем истекшие (крон их удалит)
       if (!sec || sec < threshold) continue;
-      const thumbFile = thumbs[f.name];
+      const thumbFile = thumbs[name];
       out.push({
-        id: String(f.name).split('_')[1].replace('.jpg', ''),
-        name: f.name,
+        id: String(name).split('_')[1].replace('.jpg', ''),
+        name,
         size: f.size || 0,
         sec,
         addedAt: sec * 1000,
         expiresAt: sec * 1000 + RETENTION_MS,
-        thumb: thumbFile ? (thumbFile.download_url || '') : (f.download_url || ''),
+        thumb: thumbFile ? thumbFile.path : '',
         path: f.path,
         sha: f.sha,
       });
@@ -438,7 +449,7 @@
       const left = Math.max(0, Math.floor((r.expiresAt - Date.now()) / 3600000));
       return `
         <div class="vault-item" data-id="${escapeHtml(r.id)}">
-          <img class="vault-thumb" src="${r.thumb || ''}" alt="${escapeHtml(r.name)}" loading="lazy">
+          <img class="vault-thumb" src="${r.thumb ? 'https://raw.githubusercontent.com/' + getRepo() + '/main/' + r.thumb : ''}" alt="${escapeHtml(r.name)}" loading="lazy">
           <div class="vault-meta">
             <strong title="${escapeHtml(r.name)}">${escapeHtml(r.name)}</strong>
             <span>${fmtSize(r.size)}<br><span class="vault-left">⏱ осталось ${left} ч</span></span>
