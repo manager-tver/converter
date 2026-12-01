@@ -243,7 +243,7 @@
     const user = meta.user;
     const sec = Math.floor(Date.now() / 1000);
     const id = Math.random().toString(36).slice(2, 8);
-    const base = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+    const base = (meta.name || 'photo').replace(/\.[^.]+$/, '') + '.jpg';
 
     // миниатюра
     let thumbB64 = '';
@@ -342,19 +342,41 @@
       prefixes.some((p) => f.path && f.path.startsWith(p)) && f.path.endsWith('.jpg'));
   }
 
-  // Очистка: удаляем все фото пользователя PARALLEL'ом (Promise.allSettled).
-  async function apiClear(user) {
+  // Очистка: удаляем все фото с ограниченной параллельностью + повтором
+  // при ошибке (лимит API / сетевые чепухи). onProgress(done, total).
+  async function apiClear(user, onProgress) {
     const repo = getRepo();
     const files = await listFiles(user);
     if (!files.length) return { removed: 0 };
-    const results = await Promise.allSettled(files.map((f) =>
-      ghDelete('/repos/' + repo + '/contents/' + encodeURI(f.path), {
-        message: 'vault: clear',
-        sha: f.sha,
-        branch: 'main',
-      })
-    ));
-    const removed = results.filter((r) => r.status === 'fulfilled').length;
+    const total = files.length;
+    let done = 0;
+    let removed = 0;
+
+    // Запускаем в пуле из CONCURRENCY запросов.
+    const CONCURRENCY = 6;
+    let idx = 0;
+    async function worker() {
+      while (idx < files.length) {
+        const i = idx++;
+        const f = files[i];
+        const del = () => ghDelete('/repos/' + repo + '/contents/' + encodeURI(f.path), {
+          message: 'vault: clear',
+          sha: f.sha,
+          branch: 'main',
+        });
+        try {
+          await del();
+          removed++;
+        } catch (e) {
+          // один повтор при ошибке (лимит/сетевой)
+          try { await del(); removed++; }
+          catch (_) { /* файл провален — продолжаем */ }
+        }
+        done++;
+        if (onProgress) onProgress(done, total);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()));
     return { removed };
   }
 
@@ -415,11 +437,14 @@
     if (!confirm('Удалить все ваши фото? Это действие неотменяемо.')) return;
     const clearBtn = $('storageClearAll');
     if (clearBtn) { clearBtn.disabled = true; clearBtn.textContent = '⏳ Очистка…'; }
-    setProgress(10, 'Подготовка…');
+    setProgress(5, 'Подготовка…');
     try {
-      setProgress(40, 'Удаление фото…');
-      const j = await apiClear(user);
-      setProgress(80, 'Обновление…');
+      const j = await apiClear(user, (done, total) => {
+        // прогресс по реально завершённым файлам: 10%..90%
+        const pct = 10 + Math.round((done / Math.max(1, total)) * 80);
+        setProgress(pct, `Удаление ${done}/${total}…`);
+      });
+      setProgress(92, 'Обновление списка…');
       toast(`Очищено: ${j.removed || 0} фото`);
       await render();
       setProgress(100, 'Готово');
