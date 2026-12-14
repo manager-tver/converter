@@ -34,7 +34,8 @@ const $ = id => document.getElementById(id);
 const dropZone = $('dropZone'), fileInput = $('fileInput'), browseBtn = $('browseBtn');
 const fileListEl = $('fileList'), singleFileRow = $('singleFileRow');
 const fileInfo = $('fileInfo'), fileName = $('fileName'), fileSize = $('fileSize'), fileIco = $('fileIco');
-const convertBtn = $('convertBtn'), resultBox = $('resultBox'), downloadBtn = $('downloadBtn');
+const convertBtn = $('convertBtn'), resultBox = $('resultBox'), downloadBtn = $('downloadBtn'), cancelBtn = $('cancelBtn');
+let _convertCancelled = false;
 const resultFile = $('resultFile'), resultPreview = $('resultPreview'), errorBox = $('errorBox');
 const progressWrap = $('progressWrap'), progressFill = $('progressFill'), progressText = $('progressText');
 
@@ -227,34 +228,81 @@ async function pdfToImages(arrayBuffer, imgFmt){
 // работать без зарубежных CDN.
 let _ocrWorker=null;
 let _ocrLoading=null;
-async function ensureOcrWorker(){
-  if(_ocrWorker) return _ocrWorker;
-  if(_ocrLoading) return _ocrLoading;
+let _ocrCancelled=false;
+
+// Build an absolute URL relative to the current page so the tesseract Web
+// Worker resolves the core/language files correctly regardless of where the
+// site is hosted (root path or sub-path like GitHub Pages project sites).
+function _ocrAbs(rel){ return new URL(rel, document.baseURI).href; }
+
+// Guard any OCR promise with a hard timeout. tesseract.js can otherwise leave
+// a promise pending forever (the worker/core never reporting ready, or a
+// recognise call that never settles) — which would make the UI look frozen.
+function _ocrTimeout(promise, ms, label){
+  return Promise.race([
+    promise,
+    new Promise((_,rej)=>setTimeout(()=>rej(new Error('Время ожидания истекло: '+label)), ms)),
+  ]);
+}
+
+async function _createOcrWorker(){
   if(typeof window.Tesseract==='undefined'){
     throw new Error('OCR-модуль не загрузился. Обновите страницу и попробуйте снова.');
   }
-  _ocrLoading = (async () => {
-    setProgress(2, 'Загрузка OCR…');
-    const worker = await window.Tesseract.createWorker('rus', 1, {
-      workerPath: 'vendor/tesseract/worker.min.js',
-      corePath: 'vendor/tesseract/core',
-      langPath: 'vendor/tesseract/lang',
+  setProgress(3, 'Загрузка OCR-ядра и языка…');
+  const worker = await _ocrTimeout(
+    window.Tesseract.createWorker('rus', 1, {
+      workerPath: _ocrAbs('vendor/tesseract/worker.min.js'),
+      corePath:  _ocrAbs('vendor/tesseract/core'),
+      langPath:  _ocrAbs('vendor/tesseract/lang'),
+      // We only ship the un-gzipped traineddata — don't ask for .gz.
+      gzip: false,
+      // Avoid Cache-API writes that can fail/hang in restricted contexts.
+      cacheMethod: 'none',
       logger: (m) => {
-        if(m.status && (m.status.startsWith('loading') || m.status.startsWith('initializing'))){
+        if(!m || !m.status) return;
+        if(m.status.startsWith('loading') || m.status.startsWith('initializing')){
           setProgress(5, 'Подготовка распознавания…');
         } else if(m.status==='recognizing text' && m.progress){
-          setProgress(5, 'Распознавание…');
+          setProgress(6, 'Распознавание…');
         }
       },
-    });
-    _ocrWorker = worker;
-    return worker;
+    }),
+    150000, 'загрузка OCR'
+  );
+  return worker;
+}
+
+async function ensureOcrWorker(){
+  if(_ocrWorker) return _ocrWorker;
+  if(_ocrLoading) return _ocrLoading;
+  _ocrLoading = (async () => {
+    let lastErr;
+    for(let attempt=0; attempt<2; attempt++){
+      try {
+        const w = await _createOcrWorker();
+        _ocrWorker = w;
+        return w;
+      } catch(e) {
+        lastErr = e;
+        console.error('[ocr] worker attempt failed', e);
+        if(_ocrWorker){ try{ _ocrWorker.terminate(); }catch(_){} _ocrWorker=null; }
+      }
+    }
+    throw lastErr;
   })().catch((e) => { _ocrLoading = null; throw e; });
   return _ocrLoading;
 }
+
+// Terminate the OCR worker and flag any in-progress run so it aborts.
+function cancelOcr(){
+  _ocrCancelled = true;
+  if(_ocrWorker){ try{ _ocrWorker.terminate(); }catch(_){} _ocrWorker=null; _ocrLoading=null; }
+}
+
 async function ocrCanvas(canvas){
   const worker = await ensureOcrWorker();
-  const res = await worker.recognize(canvas);
+  const res = await _ocrTimeout(worker.recognize(canvas), 120000, 'распознавание страницы');
   return (res && res.data && res.data.text) ? res.data.text : '';
 }
 
@@ -270,20 +318,23 @@ async function pdfToText(arrayBuffer){
   out = out.trim();
   // Если текстового слоя нет (растровый PDF) — распознаём страницы OCR.
   if(out.length < 20){
+    _ocrCancelled = false;
     try {
       setProgress(5, 'Нет текста в PDF — распознаю страницы OCR…');
       return await pdfToTextOcr(pdf, pdf.numPages);
     } catch (e) {
       console.error('[convert] OCR failed', e);
-      toast('⚠️ В PDF нет текстового слоя, и OCR не удалось. Попробуйте PDF → JPG.');
-      return out;
+      cancelOcr();
+      throw new Error('OCR не удалось ('+(e.message||'ошибка')+'). Попробуйте PDF → JPG.');
     }
   }
   return out;
 }
+
 async function pdfToTextOcr(pdf, numPages){
   let out='';
   for(let i=1;i<=numPages;i++){
+    if(_ocrCancelled) throw new Error('Распознавание отменено');
     setProgress(Math.round(i/numPages*95), `Распознавание страницы ${i} из ${numPages}…`);
     const page = await pdf.getPage(i);
     const vp = page.getViewport({scale:2});
@@ -294,6 +345,7 @@ async function pdfToTextOcr(pdf, numPages){
   }
   return out.trim();
 }
+
 // HEIC/HEIF cannot be decoded by browsers natively. Load a vendored decoder
 // lazily (only when a HEIC file is actually used). The decoder is a worker-free
 // build of libheif-wasm that runs decode on the main thread; the previous
@@ -1472,7 +1524,8 @@ async function rtfToText(text){
 // --- main convert ---
 convertBtn.onclick = async ()=>{
   if(!currentFiles.length) return;
-  hideError(); resultBox.hidden=true; convertBtn.disabled=true;
+  _convertCancelled = false;
+  hideError(); resultBox.hidden=true; convertBtn.disabled=true; cancelBtn.hidden=false;
   const to = toFmt;
   const total = currentFiles.length;
   let done = 0, okCount = 0, failCount = 0;
@@ -1498,6 +1551,7 @@ convertBtn.onclick = async ()=>{
         try{ showError(`${file.name}: ${msg}`); }catch(_){}
       }
       done++;
+      if(_convertCancelled) break;
     }
     // result summary
     setProgress(100, done===total ? 'Готово!' : 'Завершено с ошибками');
@@ -1513,8 +1567,13 @@ convertBtn.onclick = async ()=>{
     showError(err.message||'Ошибка конвертации. Попробуйте другой файл.');
     setProgress(0,'Ошибка');
   }finally{
-    convertBtn.disabled=false;
+    convertBtn.disabled=false; cancelBtn.hidden=true;
   }
+};
+cancelBtn.onclick = ()=>{
+  _convertCancelled = true;
+  cancelOcr();
+  toast('Отмена…');
 };
 
 // Convert a single file; returns {outBlob, outName}. Throws on unsupported/errors.
