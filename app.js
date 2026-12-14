@@ -222,6 +222,42 @@ async function pdfToImages(arrayBuffer, imgFmt){
   }
   return blobs;
 }
+// OCR (tesseract.js) — распознаёт текст с растровых PDF, у которых нет
+// текстового слоя. Файлы захостили локально (vendor/tesseract), чтобы
+// работать без зарубежных CDN.
+let _ocrWorker=null;
+let _ocrLoading=null;
+async function ensureOcrWorker(){
+  if(_ocrWorker) return _ocrWorker;
+  if(_ocrLoading) return _ocrLoading;
+  if(typeof window.Tesseract==='undefined'){
+    throw new Error('OCR-модуль не загрузился. Обновите страницу и попробуйте снова.');
+  }
+  _ocrLoading = (async () => {
+    setProgress(2, 'Загрузка OCR…');
+    const worker = await window.Tesseract.createWorker('rus', 1, {
+      workerPath: 'vendor/tesseract/worker.min.js',
+      corePath: 'vendor/tesseract/core',
+      langPath: 'vendor/tesseract/lang',
+      logger: (m) => {
+        if(m.status && (m.status.startsWith('loading') || m.status.startsWith('initializing'))){
+          setProgress(5, 'Подготовка распознавания…');
+        } else if(m.status==='recognizing text' && m.progress){
+          setProgress(5, 'Распознавание…');
+        }
+      },
+    });
+    _ocrWorker = worker;
+    return worker;
+  })().catch((e) => { _ocrLoading = null; throw e; });
+  return _ocrLoading;
+}
+async function ocrCanvas(canvas){
+  const worker = await ensureOcrWorker();
+  const res = await worker.recognize(canvas);
+  return (res && res.data && res.data.text) ? res.data.text : '';
+}
+
 async function pdfToText(arrayBuffer){
   const pdf = await pdfjsLib.getDocument({data: arrayBuffer}).promise;
   let out='';
@@ -230,6 +266,31 @@ async function pdfToText(arrayBuffer){
     const page=await pdf.getPage(i);
     const tc=await page.getTextContent();
     out += tc.items.map(it=>it.str).join(' ')+'\n\n';
+  }
+  out = out.trim();
+  // Если текстового слоя нет (растровый PDF) — распознаём страницы OCR.
+  if(out.length < 20){
+    try {
+      setProgress(5, 'Нет текста в PDF — распознаю страницы OCR…');
+      return await pdfToTextOcr(pdf, pdf.numPages);
+    } catch (e) {
+      console.error('[convert] OCR failed', e);
+      toast('⚠️ В PDF нет текстового слоя, и OCR не удалось. Попробуйте PDF → JPG.');
+      return out;
+    }
+  }
+  return out;
+}
+async function pdfToTextOcr(pdf, numPages){
+  let out='';
+  for(let i=1;i<=numPages;i++){
+    setProgress(Math.round(i/numPages*95), `Распознавание страницы ${i} из ${numPages}…`);
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({scale:2});
+    const canvas=document.createElement('canvas');
+    canvas.width=vp.width; canvas.height=vp.height;
+    await page.render({canvasContext: canvas.getContext('2d'), viewport: vp}).promise;
+    out += (await ocrCanvas(canvas)) + '\n\n';
   }
   return out.trim();
 }
