@@ -311,6 +311,9 @@ async function textToPdf(text){
   return doc.output('blob');
 }
 async function textToDocx(text){
+  if(!window.docx){
+    throw new Error('Модуль Word (docx) не загрузился. Обновите страницу и попробуйте снова.');
+  }
   const { Document, Packer, Paragraph, TextRun } = window.docx;
   const doc=new Document({sections:[{children: text.split('\n').map(l=>new Paragraph({children:[new TextRun(l||' ')]}))}]});
   return await Packer.toBlob(doc);
