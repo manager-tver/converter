@@ -223,6 +223,53 @@ async function pdfToImages(arrayBuffer, imgFmt){
   }
   return blobs;
 }
+// PDF -> Word preserving the exact page layout. Each PDF page is rendered to a
+// high-res image and placed on its own Word page at full size (margins 0), so
+// the visual appearance — fonts, sizes, positions, tables, borders, margins —
+// matches the PDF. Text is NOT editable in this mode (it is a faithful
+// image-based copy); use the default text mode for an editable document.
+// This path also works for scanned PDFs without a text layer (no OCR needed).
+async function pdfToDocxImages(arrayBuffer){
+  if(!window.docx) throw new Error('Модуль Word (docx) не загрузился. Обновите страницу и попробуйте снова.');
+  const { Document, Packer, Paragraph, ImageRun } = window.docx;
+  const pdf = await pdfjsLib.getDocument({data: arrayBuffer}).promise;
+  const pages = $('multiPage').checked ? pdf.numPages : 1;
+  const children=[];
+  let pw=0, ph=0;
+  for(let i=1;i<=pages;i++){
+    setProgress(Math.round(i/pages*90), `Страница ${i} из ${pages}…`);
+    const page = await pdf.getPage(i);
+    const vp = page.getViewport({scale:2});
+    const canvas=document.createElement('canvas'); canvas.width=vp.width; canvas.height=vp.height;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='#fff'; ctx.fillRect(0,0,canvas.width,canvas.height);
+    await page.render({canvasContext: ctx, viewport: vp}).promise;
+    // JPEG keeps the file size reasonable across many pages; white background
+    // fill above keeps the page from rendering transparent in JPEG.
+    const imgBlob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
+    const b64 = await blobToBase64(imgBlob);
+    children.push(new Paragraph({
+      children:[ new ImageRun({ data: b64, transformation:{ width: canvas.width, height: canvas.height } }) ],
+      spacing:{ before:0, after:0, line: canvas.height*15, lineRule:'exact' },
+      pageBreakBefore: (i>1),
+    }));
+    if(i===1){ pw=canvas.width; ph=canvas.height; }
+  }
+  // Page size in twips (1 px at 96 dpi = 15 twips); margins 0 so each image
+  // fills its Word page exactly like the source PDF page.
+  const doc=new Document({ sections:[{ properties:{ page:{ size:{ width: pw*15, height: ph*15 },
+        margin:{ top:0, bottom:0, left:0, right:0 } } }, children }] });
+  return await Packer.toBlob(doc);
+}
+function blobToBase64(blob){
+  return new Promise((resolve,reject)=>{
+    const r=new FileReader();
+    r.onload=()=>resolve(String(r.result).split(',')[1]);
+    r.onerror=()=>reject(new Error('Не удалось прочитать изображение страницы'));
+    r.readAsDataURL(blob);
+  });
+}
+
 // OCR (tesseract.js) — распознаёт текст с растровых PDF, у которых нет
 // текстового слоя. Файлы захостили локально (vendor/tesseract), чтобы
 // работать без зарубежных CDN.
@@ -1588,7 +1635,15 @@ async function convertOneFile(file, from, to, base){
       if(blobs.length===1){ outBlob=blobs[0]; outName=`${base}.${to}`; }
       else{ const zip=new JSZip(); blobs.forEach((b,i)=>zip.file(`page-${i+1}.${to}`,b)); outBlob=await zip.generateAsync({type:'blob'}); outName=`${base}-pages.zip`; }
     } else if(to==='txt'){ const t=await pdfToText(buf); outBlob=new Blob([t],{type:'text/plain;charset:utf-8'}); outName=`${base}.txt`; }
-    else if(to==='docx'){ const t=await pdfToText(buf); outBlob=await textToDocx(t); outName=`${base}.docx`; }
+    else if(to==='docx'){
+      if($('pdfLayout') && $('pdfLayout').checked){
+        setProgress(10, 'Сохраняю верстку PDF в Word…');
+        outBlob=await pdfToDocxImages(buf);
+      } else {
+        const t=await pdfToText(buf); outBlob=await textToDocx(t);
+      }
+      outName=`${base}.docx`;
+    }
     else if(to==='html'){ const t=await pdfToText(buf); outBlob=new Blob([`<html><body><pre>${t.replace(/</g,'&lt;')}</pre></body></html>`],{type:'text/html'}); outName=`${base}.html`; }
     else if(to==='pdf'){ outBlob=new Blob([buf],{type:'application/pdf'}); outName=`${base}.pdf`; }
     else throw new Error(`Конвертация PDF → ${to.toUpperCase()} не поддерживается`);
